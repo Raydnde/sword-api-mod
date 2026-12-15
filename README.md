@@ -25,3 +25,12 @@ Build: `./gradlew build`
 ## License
 
 MIT, see `LICENSE`. Copyright (c) 2026 jo29_29.
+
+## Verified builds
+
+Release jars are built by GitHub Actions from this repository's source (`.github/workflows/release.yml`) and come
+with a build-provenance attestation signed through GitHub (Sigstore). To check that a jar was built here, from the
+tagged commit and not changed since:
+```
+gh attestation verify sword-api-mod-1.0.1.jar -R Raydnde/sword-api-mod
+```
