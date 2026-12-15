@@ -2,6 +2,7 @@ package example.swordapi;
 
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.InputConstants;
+import example.swordapi.mixin.KeyMappingAccess;
 import example.swordapi.mixin.LivingEntityAccess;
 import example.swordapi.mixin.MinecraftAccess;
 import net.fabricmc.api.ClientModInitializer;
@@ -10,7 +11,9 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -32,10 +35,14 @@ public final class SwordApiMod implements ClientModInitializer {
 	/** Late ticks in a row after which the answer is given up on (and dropped when it still comes). */
 	private static final int GIVE_UP = 40;
 
+	private static KeyMapping[] played = new KeyMapping[0];
+
 	private KeyMapping toggle;
 	private Config cfg = new Config();
 	private ApiClient api = new ApiClient();
-	private boolean enabled, fighting, inflight, reset;
+	/** The bot has the fight: the player's own mouse and fight keys are off (see the mixins). */
+	private static volatile boolean fighting;
+	private boolean enabled, inflight, reset;
 	private long round, lastConnect;
 	private int t, waited, discard;
 
@@ -45,6 +52,32 @@ public final class SwordApiMod implements ClientModInitializer {
 		toggle = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.swordapi.toggle", GLFW.GLFW_KEY_K, KeyMapping.Category.MISC));
 		ClientTickEvents.START_CLIENT_TICK.register(this::startTick);
 		ClientTickEvents.END_CLIENT_TICK.register(this::endTick);
+	}
+
+	public static boolean inControl() {
+		return fighting;
+	}
+
+	/** Whether a press of this key by the player is kept from the game: one the bot plays, while it fights. */
+	public static boolean blocksKey(InputConstants.Key key) {
+		if (!fighting) {
+			return false;
+		}
+		for (KeyMapping km : played) {
+			if (KeyBindingHelper.getBoundKeyOf(km).equals(key)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static KeyMapping[] playedKeys(Options o) {
+		KeyMapping[] k = new KeyMapping[12 + o.keyHotbarSlots.length];
+		KeyMapping[] fixed = {o.keyUp, o.keyDown, o.keyLeft, o.keyRight, o.keyJump, o.keyShift, o.keySprint, o.keyAttack,
+			o.keyUse, o.keySwapOffhand, o.keyDrop, o.keyInventory};
+		System.arraycopy(fixed, 0, k, 0, fixed.length);
+		System.arraycopy(o.keyHotbarSlots, 0, k, fixed.length, o.keyHotbarSlots.length);
+		return k;
 	}
 
 	private static void say(Minecraft mc, String s) {
@@ -153,31 +186,39 @@ public final class SwordApiMod implements ClientModInitializer {
 		// Turn the short way to the bot's yaw (it is wrapped to -180..180), so the player's yaw stays continuous.
 		p.setYRot(p.getYRot() + Mth.wrapDegrees(r.get("yaw").getAsFloat() - p.getYRot()));
 		p.setXRot(r.get("pitch").getAsFloat());
-		if (mc.screen != null) {                    // like vanilla: no movement or clicks with a screen open
+		// Chat and the pause menu: it keeps fighting behind them (MinecraftMixin). Any other screen (inventory...):
+		// like vanilla, no movement or clicks.
+		if (mc.screen != null && !(mc.screen instanceof ChatScreen) && !(mc.screen instanceof PauseScreen)) {
 			releaseAll(o);
 			return;
 		}
 		JsonObject k = r.getAsJsonObject("keys");
-		o.keyUp.setDown(k.get("forward").getAsBoolean());
-		o.keyDown.setDown(k.get("back").getAsBoolean());
-		o.keyLeft.setDown(k.get("left").getAsBoolean());
-		o.keyRight.setDown(k.get("right").getAsBoolean());
-		o.keyJump.setDown(k.get("jump").getAsBoolean());
-		o.keyShift.setDown(k.get("sneak").getAsBoolean());
-		o.keySprint.setDown(k.get("sprint").getAsBoolean());
-		for (int i = r.get("attacks").getAsInt(); i > 0; i--) {
-			click(o.keyAttack);
-		}
+		hold(o.keyUp, k.get("forward").getAsBoolean());
+		hold(o.keyDown, k.get("back").getAsBoolean());
+		hold(o.keyLeft, k.get("left").getAsBoolean());
+		hold(o.keyRight, k.get("right").getAsBoolean());
+		hold(o.keyJump, k.get("jump").getAsBoolean());
+		hold(o.keyShift, k.get("sneak").getAsBoolean());
+		hold(o.keySprint, k.get("sprint").getAsBoolean());
+		click(o.keyAttack, r.get("attacks").getAsInt());
 	}
 
-	private static void click(KeyMapping km) {
-		InputConstants.Key key = KeyBindingHelper.getBoundKeyOf(km);
-		KeyMapping.click(key);
+	/** Held or not, as is (not setDown: with toggle sprint/sneak on, that flips the toggle on every press). */
+	private static void hold(KeyMapping km, boolean down) {
+		((KeyMappingAccess) km).swordapi$setHeld(down);
+	}
+
+	/** n presses, counted as a real key press counts them (and not blocked as the player's own are). */
+	private static void click(KeyMapping km, int n) {
+		if (n > 0) {
+			KeyMappingAccess a = (KeyMappingAccess) km;
+			a.swordapi$setClicks(a.swordapi$clicks() + n);
+		}
 	}
 
 	private static void releaseAll(Options o) {
 		for (KeyMapping km : new KeyMapping[] {o.keyUp, o.keyDown, o.keyLeft, o.keyRight, o.keyJump, o.keyShift, o.keySprint, o.keyAttack}) {
-			km.setDown(false);
+			hold(km, false);
 		}
 	}
 
@@ -188,6 +229,9 @@ public final class SwordApiMod implements ClientModInitializer {
 			setEnabled(mc, !enabled);
 		}
 		keepConnected(mc);
+		if (played.length == 0) {
+			played = playedKeys(mc.options);
+		}
 		LocalPlayer p = mc.player;
 		if (p == null || mc.level == null) {
 			if (fighting) {
@@ -266,7 +310,7 @@ public final class SwordApiMod implements ClientModInitializer {
 		}
 		for (int i = 0; i < 9; i++) {
 			if (inv.getItem(i).is(ItemTags.SWORDS)) {
-				click(mc.options.keyHotbarSlots[i]);
+				click(mc.options.keyHotbarSlots[i], 1);
 				return;
 			}
 		}
