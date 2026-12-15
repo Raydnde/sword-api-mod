@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "example.swordapi.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["LivingEntityAccess", "MinecraftAccess"],
+  "injectors": { "defaultRequire": 1 }
+}

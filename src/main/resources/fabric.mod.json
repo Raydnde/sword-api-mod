@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "swordapi",
+  "version": "${version}",
+  "name": "Sword API client",
+  "description": "Lets the raydn sword bot (wss://api.raydn.de/v1/sword) fight for you. Needs an API key in config/swordapi.json. Toggle with K.",
+  "authors": ["jo29_29"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": { "client": ["example.swordapi.SwordApiMod"] },
+  "mixins": ["swordapi.mixins.json"],
+  "depends": { "fabricloader": ">=0.17", "minecraft": "~1.21.11", "fabric-api": "*", "java": ">=21" }
+}
